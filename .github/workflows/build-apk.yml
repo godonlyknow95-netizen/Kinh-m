@@ -1,0 +1,117 @@
+name: Build Kinh Am APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths: ['kinh-am.html', '.github/workflows/build-apk.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Tao project Capacitor
+        run: |
+          test -f kinh-am.html || (echo "THIEU file kinh-am.html o thu muc goc repo" && exit 1)
+          mkdir app && cd app
+          npm init -y
+          npm i @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor-community/text-to-speech@5 pdfjs-dist@3.11.174
+          npm i @anuradev/capacitor-background-mode || echo "Bo qua plugin chay nen"
+          mkdir www
+          cp ../kinh-am.html www/index.html
+          cp node_modules/pdfjs-dist/build/pdf.min.js node_modules/pdfjs-dist/build/pdf.worker.min.js www/
+          cat > capacitor.config.json <<'EOF'
+          {"appId":"com.kinham.app","appName":"Kinh Âm","webDir":"www","android":{"allowMixedContent":false}}
+          EOF
+          cat > shim.js <<'EOF'
+          (function(){
+          var C=window.Capacitor;
+          if(!(C&&C.isNativePlatform&&C.isNativePlatform()))return;
+          var P=C.Plugins||{},T=P.TextToSpeech;
+          if(T){
+           var vs=[];
+           var S={onvoiceschanged:null,speaking:false,
+            getVoices:function(){return vs},
+            cancel:function(){try{T.stop().catch(function(){})}catch(e){}},
+            speak:function(u){
+             var o={text:u.text,lang:u.lang||'vi-VN',rate:u.rate||1,pitch:u.pitch||1,volume:u.volume==null?1:u.volume,category:'playback',queueStrategy:0};
+             if(u.voice&&u.voice._i!=null)o.voice=u.voice._i;
+             if(u.onstart)u.onstart();
+             T.speak(o).then(function(){if(u.onend)u.onend()}).catch(function(e){if(u.onerror)u.onerror({error:String((e&&e.message)||e)})});
+            }};
+           Object.defineProperty(window,'speechSynthesis',{value:S,configurable:true});
+           window.SpeechSynthesisUtterance=function(t){this.text=t;this.lang='vi-VN';this.rate=1;this.pitch=1;this.volume=1;this.voice=null};
+           T.getSupportedVoices().then(function(r){
+            vs=(r.voices||[]).map(function(v,i){return{name:v.name,lang:v.lang,_i:i}});
+            if(S.onvoiceschanged)S.onvoiceschanged();
+           }).catch(function(){});
+          }
+          window.__nb=function(on){
+           var B=(C.Plugins||{}).BackgroundMode;if(!B)return;
+           try{
+            if(on){B.setSettings({title:'Kinh \u00c2m',text:'\u0110ang \u0111\u1ecdc kinh',silent:false});B.enable();if(B.disableWebViewOptimizations)B.disableWebViewOptimizations()}
+            else B.disable();
+           }catch(e){}
+          };
+          })();
+          EOF
+          cat > inject.py <<'EOF'
+          import re
+          h=open('www/index.html',encoding='utf8').read()
+          shim=open('shim.js',encoding='utf8').read()
+          cdn='<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>'
+          assert cdn in h,'khong tim thay the script pdf.js'
+          h=h.replace(cdn,'<script>'+shim+'</script>\n<script src="pdf.min.js"></script>')
+          a='importScripts("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js")'
+          b='importScripts("\'+location.origin+\'/pdf.worker.min.js")'
+          print('worker replaced:',a in h)
+          h=h.replace(a,b)
+          open('www/index.html','w',encoding='utf8').write(h)
+          EOF
+          python3 inject.py
+          npx cap add android
+          npx cap sync android
+          M=android/app/src/main/AndroidManifest.xml
+          for p in WAKE_LOCK FOREGROUND_SERVICE FOREGROUND_SERVICE_MEDIA_PLAYBACK POST_NOTIFICATIONS; do
+            sed -i "s#<application#<uses-permission android:name=\"android.permission.$p\"/>\n    <application#" $M
+          done
+          grep -n "uses-permission" $M
+
+      - name: Ky bang khoa co dinh (de cap nhat de len ban cu)
+        run: |
+          mkdir -p ~/.android
+          base64 -d > ~/.android/debug.keystore <<'EOF'
+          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
+          EOF
+
+      - name: Build APK
+        working-directory: app/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kinh-am-apk
+          path: app/android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Dang ban phat hanh de tai thang tren dien thoai
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Kinh Am build ${{ github.run_number }}
+          files: app/android/app/build/outputs/apk/debug/app-debug.apk
